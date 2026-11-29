@@ -149,7 +149,7 @@ module.exports = function make({ app, label, home }) {
   }
   /** Open a page of System Settings (x-apple.systempreferences:…), a file, or a web address. */
   function open(target) {
-    const cmd = MAC ? ['open', [target]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '""', target]] : ['xdg-open', [target]];
+    const cmd = MAC ? ['open', [target]] : process.platform === 'win32' ? (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:[\/]/i.test(target) ? ['rundll32', ['url.dll,FileProtocolHandler', target]] : ['explorer.exe', [target]]) : ['xdg-open', [target]];
     return run(cmd[0], cmd[1], { timeout: 8000 }).ok;
   }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+- On Windows, opening a link or a file now always works, even when the path has spaces or an `&` in it.
+- On Windows and Linux hum says "this computer" instead of "this Mac".
+
 ## 1.2.0
 - **A small hum:** press **M** (or the arrows button) and hum becomes a little player tucked in the bottom right corner of the screen: the song, play/pause/next, Bumble's bar and the garden. Press **M** again to make it big. It remembers which you like. `hum small` and `hum big` work too. While a YouTube song plays, the small player grows just enough to show the video, because YouTube's rules say its player must be at least 200 × 200 pixels. (The full panel's video is that size now too.)
 - **The flowers dance to your music.** hum listens for the beat in your own music files: the flowers rock from side to side on the beat (further when the music is busy), some bob, some hop and some open their petals, and they pick new moves when the song or its pace changes. High notes send up little sparkles, and a big drop makes them all jump and throw their petals. Bumble bobs on the beat too. (YouTube's player keeps its sound to itself, so for YouTube songs the flowers keep their own easy time.)

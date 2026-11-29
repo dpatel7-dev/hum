@@ -5,6 +5,7 @@
   var inPanel = /[?&]panel=1/.test(location.search);
   if (!inPanel) document.body.classList.add('window');
   var dark = matchMedia('(prefers-color-scheme: dark)');
+  var HERE = C.mac ? 'this Mac' : 'this computer'; // hum runs on Windows and Linux too (and inside Dice)
 
   // ── state ──
   var L = { tracks: [], playlists: [], settings: { volume: 0.8, shuffle: false, repeat: 'off', eq: { bass: 0, mid: 0, treble: 0 } } };
@@ -210,7 +211,7 @@
   }
   audio.addEventListener('ended', ended);
   audio.addEventListener('loadedmetadata', function () { if (S.cur && S.cur.kind === 'file' && isFinite(audio.duration) && Math.abs((S.cur.dur || 0) - audio.duration) > 1) { S.cur.dur = Math.round(audio.duration); api('dur', { id: S.cur.id, sec: audio.duration }); } });
-  audio.addEventListener('error', function () { if (S.cur && S.cur.kind === 'file') { toast('This Mac can\'t play "' + S.cur.title + '" (that kind of file isn\'t supported here). Skipping it.'); setTimeout(next, 1200); } });
+  audio.addEventListener('error', function () { if (S.cur && S.cur.kind === 'file') { toast((C.mac ? 'This Mac' : 'This computer') + ' can\'t play "' + S.cur.title + '" (that kind of file isn\'t supported here). Skipping it.'); setTimeout(next, 1200); } });
   audio.addEventListener('pause', function () { if (S.cur && S.cur.kind === 'file') { S.playing = false; playIcon(); } });
   audio.addEventListener('play', function () { if (S.cur && S.cur.kind === 'file') { S.playing = true; playIcon(); } });
 
@@ -308,8 +309,8 @@
       '<span class="dur">' + (t.dur ? mmss(t.dur) : '') + '</span><button class="dots" data-menu="' + t.id + '" aria-label="More for ' + esc(t.title) + '">⋯</button></li>';
   }
   function emptyLib() {
-    return '<li class="empty"><b>Add your music</b>Music files on this Mac (mp3, m4a, wav, flac, aiff), or songs from YouTube, which play in YouTube\'s own player.' +
-      '<div class="acts"><button class="btn main" data-do="scan">Find music on this Mac</button><button class="btn" data-do="files">Choose files…</button>' + (C.mac ? '<button class="btn" data-do="folder">Choose a folder…</button>' : '') +
+    return '<li class="empty"><b>Add your music</b>Music files on ' + HERE + ' (mp3, m4a, wav, flac, aiff), or songs from YouTube, which play in YouTube\'s own player.' +
+      '<div class="acts"><button class="btn main" data-do="scan">Find music on ' + HERE + '</button><button class="btn" data-do="files">Choose files…</button>' + (C.mac ? '<button class="btn" data-do="folder">Choose a folder…</button>' : '') +
       '<form class="ytrow" data-do="yt" novalidate><input type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Paste a YouTube link" aria-label="A YouTube link"><button class="btn">Add</button></form>' +
       '<span class="small" style="font-size:12px">Or drop music files anywhere here.</span></div></li>';
   }
@@ -443,7 +444,7 @@
     };
   }
   $('addBtn').onclick = function () {
-    var m = menu('<button data-a="scan">Find music on this Mac</button><button data-a="files">Choose music files…</button>' + (C.mac ? '<button data-a="folder">Choose a folder of music…</button>' : '') + '<button data-a="yt">Add a YouTube link…</button>', $('addBtn'));
+    var m = menu('<button data-a="scan">Find music on ' + HERE + '</button><button data-a="files">Choose music files…</button>' + (C.mac ? '<button data-a="folder">Choose a folder of music…</button>' : '') + '<button data-a="yt">Add a YouTube link…</button>', $('addBtn'));
     m.onclick = function (e) {
       var b = e.target.closest('[data-a]'); if (!b) return; closeMenu();
       if (b.dataset.a === 'yt') askText('A song from YouTube', 'Paste the link (it plays in YouTube\'s own player, here)', '', 'Add').then(function (u) { if (u) addYoutube(u); });
