@@ -226,7 +226,7 @@ public class DPPanel : ApplicationContext {
     // a tool window: no taskbar button, not in Alt+Tab (it's a panel, not another app)
     int ex = GetWindowLong(win, -20);
     SetWindowLong(win, -20, (ex | 0x80) & ~0x40000);
-    SetWindowPos(win, new IntPtr(-1), r.X, r.Y, r.Width, r.Height, 0x0040 | (front ? 0 : 0x0010));
+    SetWindowPos(win, new IntPtr(-1), r.X, r.Y, r.Width, r.Height, (uint)(0x0040 | (front ? 0 : 0x0010)));
     ShowWindow(win, front ? 5 : 4);
     if (front) SetForegroundWindow(win);
   }
