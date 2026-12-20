@@ -213,7 +213,9 @@ public class DPPanel : ApplicationContext {
       var c = new StringBuilder(64); GetClassName(h, c, 64);
       if (c.ToString() != "Chrome_WidgetWin_1") return true;
       var t = new StringBuilder(256); GetWindowText(h, t, 256);
-      if (t.ToString() == Title) { found = h; return false; }
+      string tt = t.ToString();
+      // (a page can add to its title, like "Song name \u00B7 hum" while a song plays)
+      if (tt == Title || tt.EndsWith(" \u00B7 " + Title)) { found = h; return false; }
       return true;
     }, IntPtr.Zero);
     return found;
