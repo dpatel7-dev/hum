@@ -212,12 +212,14 @@ public class DPPanel : ApplicationContext {
   // the app window: Edge, Chrome or Brave, found by its title (the page's) once it has loaded
   // (only a visible one, while waiting for a new window: the browser keeps hidden helper windows with
   // the same title)
-  IntPtr FindWindow(bool visibleOnly) {
+  IntPtr FindWindow(bool visibleOnly) { return FindWindow(visibleOnly, false); }
+  IntPtr FindWindow(bool visibleOnly, bool ours) {
     IntPtr found = IntPtr.Zero;
     EnumWindows(delegate (IntPtr h, IntPtr l) {
       var c = new StringBuilder(64); GetClassName(h, c, 64);
       if (c.ToString() != "Chrome_WidgetWin_1") return true;
       if (visibleOnly && !IsWindowVisible(h)) return true;
+      if (ours && (GetWindowLong(h, -20) & 0x80) == 0) return true; // (one this panel made a tool window)
       var t = new StringBuilder(256); GetWindowText(h, t, 256);
       string tt = t.ToString();
       // (a page can add to its title, like "Song name \u00B7 hum" while a song plays)
@@ -247,6 +249,7 @@ public class DPPanel : ApplicationContext {
     if (!Alive()) {
       // (one left from before this program started again: it's the panel's)
       IntPtr already = FindWindow(true);
+      if (already == IntPtr.Zero) already = FindWindow(false, true); // (hidden, but the panel's: hum may be playing in it)
       if (already != IntPtr.Zero) { win = already; if (loaded == "") loaded = u; }
     }
     if (Alive() && u == loaded) { Place(true); Note(true); return; }
