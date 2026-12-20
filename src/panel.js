@@ -190,7 +190,7 @@ public class DPPanel : ApplicationContext {
         (quitting ? "," + Pair("quit", "true") : "") + (Err != "" ? "," + Pair("err", Js(Err)) : "") +
         "," + Pair("window", Js((win == IntPtr.Zero ? "none" : (Alive() ? "alive" : "gone") + (Alive() && IsWindowVisible(win) ? " shown" : "") + (Alive() && IsIconic(win) ? " minimised" : "")) +
           (waitingSince != DateTime.MinValue ? " waiting" : "") + " " + Spot().ToString())) +
-        "," + Pair("browser", Js(Browser)) + "}";
+        "," + Pair("browser", Js(Browser)) + "," + Pair("placed", Js(Placed)) + "}";
       File.WriteAllText(StatusFile + ".tmp", json);
       if (File.Exists(StatusFile)) File.Delete(StatusFile);
       File.Move(StatusFile + ".tmp", StatusFile);
@@ -233,7 +233,9 @@ public class DPPanel : ApplicationContext {
   void Place(bool front) {
     Rectangle r = Spot();
     if (styled != win) {
-      // a tool window: no taskbar button, not in Alt+Tab (it's a panel, not another app)
+      // a tool window: no taskbar button, not in Alt+Tab (it's a panel, not another app). Windows only
+      // takes that in while the window is hidden, so: hide, change, then show it again below
+      ShowWindow(win, 0);
       int ex = GetWindowLong(win, -20);
       SetWindowLong(win, -20, (ex | 0x80) & ~0x40000);
       styled = win;
@@ -241,7 +243,9 @@ public class DPPanel : ApplicationContext {
     SetWindowPos(win, new IntPtr(-1), r.X, r.Y, r.Width, r.Height, (uint)(0x0040 | (front ? 0 : 0x0010)));
     ShowWindow(win, front ? 5 : 4);
     if (front) SetForegroundWindow(win);
+    Placed = (IsWindowVisible(win) ? "shown" : "not shown") + " after placing at " + DateTime.Now.ToString("HH:mm:ss");
   }
+  public string Placed = "";
 
   public void Show() {
     string u = PageUrl();
