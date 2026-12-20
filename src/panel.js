@@ -10,6 +10,12 @@
 // inside, kept running by a LaunchAgent. It also tries to claim a key combo
 // for the whole Mac (Carbon hot keys need no permissions either).
 //
+// On Windows it's a little PowerShell program (Windows' own .NET, nothing to
+// install, no administrator): an icon in the notification area, a key combo for
+// the whole PC (RegisterHotKey), and the page in an Edge, Chrome or Brave app
+// window kept at the right edge of the screen, shown and hidden in place. A small
+// node helper started at login (the Run key) keeps it running.
+//
 // Elsewhere (or if that can't start) the page opens in a narrow app window
 // on the right instead.
 //
@@ -26,6 +32,7 @@ const zlib = require('zlib');
 const { spawnSync } = require('child_process');
 
 const MAC = process.platform === 'darwin';
+const WIN = process.platform === 'win32';
 
 // ── a tiny PNG writer, for the menu bar icon ──
 const CRC = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -69,6 +76,241 @@ function carbonKey(equiv) {
   if (m[1].includes('^')) mods |= 4096; // controlKey
   return { code: KEYCODES[m[2].toLowerCase()], mods };
 }
+
+// ── the same combo for Windows: RegisterHotKey's modifiers and virtual-key code ──
+function winKey(equiv) {
+  const m = /^([\^~$@]*)(.+)$/.exec(String(equiv || ''));
+  if (!m) return null;
+  const k = m[2].toLowerCase();
+  const vk = /^[a-z]$/.test(k) ? k.toUpperCase().charCodeAt(0) : /^[0-9]$/.test(k) ? k.charCodeAt(0) : k === 'space' ? 0x20 : 0;
+  if (!vk) return null;
+  let mods = 0;
+  if (m[1].includes('~')) mods |= 1; // MOD_ALT (the Mac's option)
+  if (m[1].includes('^')) mods |= 2; // MOD_CONTROL
+  if (m[1].includes('$')) mods |= 4; // MOD_SHIFT
+  if (m[1].includes('@')) mods |= 8; // MOD_WIN (the Mac's cmd)
+  return { vk, mods };
+}
+
+// ── the panel program on Windows (PowerShell, with a little C# for the window work) ──
+const WIN_HOST = String.raw`
+$ErrorActionPreference = 'Stop'
+$cfg = [IO.File]::ReadAllText($env:PANEL_CONF) | ConvertFrom-Json
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+if (-not ('DPPanel' -as [type])) {
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+public class DPPanel : ApplicationContext {
+  [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+  [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+
+  class Keys : NativeWindow {
+    DPPanel p;
+    public Keys(DPPanel p) { this.p = p; CreateHandle(new CreateParams()); }
+    protected override void WndProc(ref Message m) {
+      if (m.Msg == 0x0312) { try { p.Toggle(); } catch (Exception e) { p.Err = e.Message; } }
+      base.WndProc(ref m);
+    }
+  }
+
+  public string App, Title, Tip, Browser, Url, UrlFile, CmdFile, StatusFile, IconFile, Where, Err = "";
+  public int W, H;
+  public string Hotkey = "none", HotkeyWhy = "";
+  Keys keys;
+  NotifyIcon tray;
+  System.Windows.Forms.Timer timer;
+  IntPtr win = IntPtr.Zero;
+  string loaded = "", lastSeq = "";
+  DateTime waitingSince = DateTime.MinValue;
+  int beat = 0;
+  bool quitting = false;
+
+  public DPPanel(string app, string title, string tip, string browser, string url, string urlFile, string cmdFile, string statusFile,
+                 string iconFile, int w, int h, string where, uint mods, uint vk) {
+    App = app; Title = title; Tip = tip; Browser = browser; Url = url; UrlFile = urlFile; CmdFile = cmdFile; StatusFile = statusFile;
+    IconFile = iconFile; W = w; H = h; Where = where;
+    keys = new Keys(this);
+    if (vk != 0) {
+      if (RegisterHotKey(keys.Handle, 1, mods | 0x4000, vk)) Hotkey = "windows";
+      else {
+        int e = Marshal.GetLastWin32Error();
+        HotkeyWhy = e == 1409 ? "another app already uses that key combo" : "Windows said " + e;
+      }
+    } else HotkeyWhy = "no key combo set";
+    tray = new NotifyIcon();
+    try { tray.Icon = Icon.FromHandle(new Bitmap(IconFile).GetHicon()); } catch { tray.Icon = SystemIcons.Application; }
+    tray.Text = (Tip.Length > 63 ? Tip.Substring(0, 63) : Tip);
+    tray.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { try { Toggle(); } catch (Exception x) { Err = x.Message; } } };
+    var menu = new ContextMenuStrip();
+    menu.Items.Add("Open " + Title, null, delegate { Show(); });
+    menu.Items.Add("Hide", null, delegate { Hide(); });
+    tray.ContextMenuStrip = menu;
+    tray.Visible = true;
+    try { lastSeq = File.ReadAllText(CmdFile).Trim(); } catch { }
+    timer = new System.Windows.Forms.Timer();
+    timer.Interval = 150;
+    timer.Tick += delegate { Tick(); };
+    timer.Start();
+    Note(true);
+  }
+
+  // (JSON by hand: quotes and backslashes as character codes, so nothing here needs escaping twice)
+  static readonly string Q = ((char)34).ToString(), B = ((char)92).ToString();
+  static string Js(string s) {
+    return Q + (s ?? "").Replace(B, B + B).Replace(Q, B + Q).Replace((char)10, ' ').Replace((char)13, ' ') + Q;
+  }
+  static string Pair(string k, string v) { return Q + k + Q + ":" + v; }
+  public void Note(bool ok) {
+    try {
+      long at = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
+      string json = "{" + Pair("ok", ok ? "true" : "false") + "," + Pair("pid", Process.GetCurrentProcess().Id.ToString()) + "," + Pair("at", at.ToString()) +
+        "," + Pair("hotkey", Js(Hotkey)) + "," + Pair("hotkeyWhy", Js(HotkeyWhy)) + "," + Pair("visible", Visible() ? "true" : "false") +
+        (quitting ? "," + Pair("quit", "true") : "") + (Err != "" ? "," + Pair("err", Js(Err)) : "") + "}";
+      File.WriteAllText(StatusFile + ".tmp", json);
+      if (File.Exists(StatusFile)) File.Delete(StatusFile);
+      File.Move(StatusFile + ".tmp", StatusFile);
+    } catch { }
+  }
+
+  string PageUrl() { try { string u = File.ReadAllText(UrlFile).Trim(); if (u != "") return u; } catch { } return Url ?? ""; }
+  bool Alive() { return win != IntPtr.Zero && IsWindow(win); }
+  bool Visible() { return Alive() && IsWindowVisible(win) && !IsIconic(win); }
+
+  Rectangle Spot() {
+    Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+    int w = Math.Min(W, wa.Width - 20), h = Math.Min(H, wa.Height - 20);
+    int x = wa.Right - w - 10;
+    int y = Where == "corner" ? wa.Bottom - h - 12 : wa.Top + (wa.Height - h) / 2;
+    return new Rectangle(x, y, w, h);
+  }
+
+  // the app window: Edge, Chrome or Brave, found by its title (the page's) once it has loaded
+  IntPtr FindWindow() {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows(delegate (IntPtr h, IntPtr l) {
+      var c = new StringBuilder(64); GetClassName(h, c, 64);
+      if (c.ToString() != "Chrome_WidgetWin_1") return true;
+      var t = new StringBuilder(256); GetWindowText(h, t, 256);
+      if (t.ToString() == Title) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+
+  void Place(bool front) {
+    Rectangle r = Spot();
+    // a tool window: no taskbar button, not in Alt+Tab (it's a panel, not another app)
+    int ex = GetWindowLong(win, -20);
+    SetWindowLong(win, -20, (ex | 0x80) & ~0x40000);
+    SetWindowPos(win, new IntPtr(-1), r.X, r.Y, r.Width, r.Height, 0x0040 | (front ? 0 : 0x0010));
+    ShowWindow(win, front ? 5 : 4);
+    if (front) SetForegroundWindow(win);
+  }
+
+  public void Show() {
+    string u = PageUrl();
+    if (u == "") { Err = "no page to show yet"; return; }
+    if (!Alive()) {
+      // (one left from before this program started again: it's the panel's)
+      IntPtr already = FindWindow();
+      if (already != IntPtr.Zero) { win = already; if (loaded == "") loaded = u; }
+    }
+    if (Alive() && u == loaded) { Place(true); Note(true); return; }
+    if (Alive()) { PostMessage(win, 0x0010, IntPtr.Zero, IntPtr.Zero); win = IntPtr.Zero; }
+    if (Browser == null || Browser == "") { Err = "no Edge, Chrome or Brave here"; Process.Start(u); return; }
+    Rectangle r = Spot();
+    var psi = new ProcessStartInfo(Browser, "--app=" + u + " --window-size=" + r.Width + "," + r.Height + " --window-position=" + r.X + "," + r.Y + " --no-first-run --no-default-browser-check");
+    psi.UseShellExecute = false;
+    Process.Start(psi);
+    loaded = u;
+    waitingSince = DateTime.UtcNow;
+  }
+
+  public void Hide() {
+    waitingSince = DateTime.MinValue;
+    if (Visible()) ShowWindow(win, 0);
+    Note(true);
+  }
+
+  public void Toggle() { if (Visible()) Hide(); else Show(); }
+
+  void Tick() {
+    try {
+      if (waitingSince != DateTime.MinValue) {
+        IntPtr h = FindWindow();
+        if (h != IntPtr.Zero) { win = h; waitingSince = DateTime.MinValue; Place(true); Note(true); }
+        else if ((DateTime.UtcNow - waitingSince).TotalSeconds > 20) { waitingSince = DateTime.MinValue; Err = "the window didn't appear"; }
+      }
+      string c = "";
+      try { c = File.ReadAllText(CmdFile).Trim(); } catch { }
+      if (c != "" && c != lastSeq) {
+        lastSeq = c;
+        string[] parts = c.Split(' ');
+        string what = parts.Length > 1 ? parts[1] : "";
+        if (what == "show") Show();
+        else if (what == "hide") Hide();
+        else if (what == "toggle") Toggle();
+        else if (what == "reload") { loaded = ""; if (Visible()) Show(); }
+        else if (what == "size" && parts.Length > 4) { W = int.Parse(parts[2]); H = int.Parse(parts[3]); Where = parts[4]; if (Visible()) Place(false); }
+        else if (what == "quit") { Quit(); return; }
+      }
+      if (++beat % 12 == 0) Note(true);
+    } catch (Exception e) { Err = e.Message; Note(false); }
+  }
+
+  public void Quit() {
+    quitting = true;
+    Note(false);
+    timer.Stop();
+    tray.Visible = false;
+    tray.Dispose();
+    try { UnregisterHotKey(keys.Handle, 1); keys.DestroyHandle(); } catch { }
+    ExitThread();
+  }
+}
+'@
+}
+# one panel per app: a second copy steps aside (exit code 3)
+$made = $false
+$mutex = New-Object System.Threading.Mutex($true, ('Local\dpatel7-panel-' + $cfg.app), [ref]$made)
+if (-not $made) { exit 3 }
+$browser = ''
+foreach ($rel in @('Microsoft\Edge\Application\msedge.exe', 'Google\Chrome\Application\chrome.exe', 'BraveSoftware\Brave-Browser\Application\brave.exe')) {
+  foreach ($b in @([Environment]::GetEnvironmentVariable('ProgramFiles(x86)'), $env:ProgramFiles, $env:LOCALAPPDATA)) {
+    if (-not $browser -and $b -and (Test-Path -LiteralPath (Join-Path $b $rel))) { $browser = Join-Path $b $rel }
+  }
+}
+$key = $cfg.winKey
+$mods = 0; $vk = 0
+if ($key) { $mods = [uint32]$key.mods; $vk = [uint32]$key.vk }
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$p = New-Object DPPanel($cfg.app, $cfg.title, $cfg.tooltip, $browser, '', $cfg.urlFile, $cfg.cmdFile, $cfg.statusFile, $cfg.icon, [int]$cfg.width, [int]$cfg.height, $cfg.where, $mods, $vk)
+if ($cfg.showAtStart) { $p.Show() }
+[System.Windows.Forms.Application]::Run($p)
+$mutex.ReleaseMutex()
+`;
 
 // ── the panel program (JavaScript for Automation) ──
 const HOST = String.raw`
@@ -200,7 +442,7 @@ function run(argv) {
 }
 `;
 
-module.exports = function Panel({ app, home, title = app, width = 380, height = 600, icon = null, hotkey = null, tooltip = '', material = 6 }) {
+module.exports = function Panel({ app, home, title = app, width = 380, height = 600, icon = null, hotkey = null, tooltip = '', material = 6, script = path.join(__dirname, '..', 'bin', `${app}.js`) }) {
   const Mac = require('./macos')({ app, label: `dev.dpatel7.${app}.panel`, home });
   const dir = () => (typeof home === 'function' ? home() : home);
   const files = () => ({
@@ -213,16 +455,53 @@ module.exports = function Panel({ app, home, title = app, width = 380, height = 
 
   /** Write the panel program and start it at login. Returns { ok, why }. */
   function setUp({ url, combo = hotkey, showAtStart = false, size = null } = {}) {
-    if (!MAC) return { ok: false, why: 'The side panel is for Macs.' };
+    if (!MAC && !WIN) return { ok: false, why: 'The side panel is for Macs and Windows.' };
     const f = files();
     fs.mkdirSync(dir(), { recursive: true });
-    fs.writeFileSync(f.host, HOST);
+    const before = (() => { try { return fs.readFileSync(f.host, 'utf8'); } catch { return ''; } })();
+    fs.writeFileSync(f.host, WIN ? WIN_HOST : HOST);
     if (icon) fs.writeFileSync(f.icon, png(icon.grid, icon.ink, { scale: 2, size: 36 }));
     if (url) setUrl(url);
     const key = combo ? carbonKey(combo) : null;
     const sz = size || {};
-    fs.writeFileSync(f.conf, JSON.stringify({ app, title, width: sz.width || width, height: sz.height || height, where: sz.where || 'side', material, tooltip: tooltip || title, icon: f.icon, urlFile: f.url, cmdFile: f.cmd, statusFile: f.status, hotkey: key, showAtStart, lookFile: require('./look').file() }, null, 1));
-    return Mac.startAgent({ program: ['/usr/bin/osascript', '-l', 'JavaScript', f.host, f.conf], keepAlive: true, interactive: true });
+    let was = {};
+    try { was = JSON.parse(fs.readFileSync(f.conf, 'utf8')); } catch { /* new */ }
+    const conf = { app, title, width: sz.width || width, height: sz.height || height, where: sz.where || 'side', material, tooltip: tooltip || title, icon: f.icon, urlFile: f.url, cmdFile: f.cmd, statusFile: f.status, hotkey: key, winKey: combo ? winKey(combo) : null, showAtStart, lookFile: require('./look').file() };
+    fs.writeFileSync(f.conf, JSON.stringify(conf, null, 1));
+    if (!WIN) return Mac.startAgent({ program: ['/usr/bin/osascript', '-l', 'JavaScript', f.host, f.conf], keepAlive: true, interactive: true });
+    // Windows: a node helper, started at login, keeps the PowerShell panel running
+    if (status().running) {
+      // (it's running: a new program or a new key combo needs a fresh start; its helper starts it again)
+      if (before !== WIN_HOST || JSON.stringify(was.winKey) !== JSON.stringify(conf.winKey) || was.title !== conf.title) send('quit');
+      return Mac.startAgent({ args: ['__panel'], script, keepAlive: true, spawnNow: false });
+    }
+    return Mac.startAgent({ args: ['__panel'], script, keepAlive: true });
+  }
+
+  /** Windows: the helper that keeps the panel program running (`<app> __panel`, started at login). */
+  async function supervise() {
+    const { spawn } = require('child_process');
+    const f = files();
+    const log = path.join(dir(), 'panel.log');
+    const say = (t) => { try { fs.appendFileSync(log, `${new Date().toISOString()}  ${t}\n`); } catch { /* no log */ } };
+    const boot = "$s = [IO.File]::ReadAllText($env:PANEL_HOST); & ([ScriptBlock]::Create($s))";
+    let quick = 0;
+    for (;;) {
+      if (!fs.existsSync(f.host) || !fs.existsSync(f.conf)) return; // (turned off)
+      const began = Date.now();
+      const code = await new Promise((resolve) => {
+        const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(boot, 'utf16le').toString('base64')],
+          { env: { ...process.env, PANEL_HOST: f.host, PANEL_CONF: f.conf }, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+        let err = '';
+        child.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+        child.on('error', (e) => { say(`couldn't start PowerShell: ${e.message}`); resolve(-1); });
+        child.on('exit', (c) => { if (err.trim()) say(err.trim()); resolve(c); });
+      });
+      if (code === 3) return; // another one is running already
+      if (Date.now() - began < 20000) quick++; else quick = 0;
+      if (quick >= 5) { say('the panel keeps stopping; giving up until the next login (or: ' + app + ' on)'); return; }
+      await new Promise((r) => setTimeout(r, 1000 * quick + 500));
+    }
   }
 
   /** Is the panel program running? → { running, hotkey, hotkeyWhy, visible, err } */
@@ -237,7 +516,7 @@ module.exports = function Panel({ app, home, title = app, width = 380, height = 
 
   /** Show the panel; resolves true if the panel program did (false: use the window instead). */
   async function show() {
-    if (!MAC || !status().running) return false;
+    if ((!MAC && !WIN) || !status().running) return false;
     send('show');
     for (let i = 0; i < 12; i++) { await new Promise((r) => setTimeout(r, 120)); if (status().visible) return true; }
     return status().running;
@@ -251,7 +530,7 @@ module.exports = function Panel({ app, home, title = app, width = 380, height = 
       Object.assign(c, { width: w, height: h, where });
       fs.writeFileSync(f.conf, JSON.stringify(c, null, 1));
     } catch { /* not set up yet */ }
-    if (MAC) send(`size ${w} ${h} ${where}`);
+    if (MAC || WIN) send(`size ${w} ${h} ${where}`);
   }
 
   /** After an update: if the panel program on disk is an older one, swap in this one (it restarts by itself). */
@@ -259,8 +538,9 @@ module.exports = function Panel({ app, home, title = app, width = 380, height = 
     const f = files();
     let old = null;
     try { old = fs.readFileSync(f.host, 'utf8'); } catch { return false; }
-    if (old === HOST) return false;
-    fs.writeFileSync(f.host, HOST);
+    const now = WIN ? WIN_HOST : HOST;
+    if (old === now) return false;
+    fs.writeFileSync(f.host, now);
     if (status().running) send('quit'); // it's kept running, so it starts again with the new program
     return true;
   }
@@ -280,15 +560,23 @@ module.exports = function Panel({ app, home, title = app, width = 380, height = 
   }
 
   function tearDown() {
-    if (!MAC) return;
+    if (!MAC && !WIN) return;
+    const wasRunning = WIN && status().running;
     send('quit');
     Mac.stopAgent();
+    if (wasRunning) {
+      // (no launchd on Windows to stop it: wait for the panel program to read "quit" before its files go)
+      const nap = new Int32Array(new SharedArrayBuffer(4));
+      for (let i = 0; i < 30 && status().running; i++) Atomics.wait(nap, 0, 0, 100);
+    }
     const f = files();
     for (const k of ['host', 'conf', 'icon', 'status', 'cmd']) fs.rmSync(f[k], { force: true });
   }
 
-  return { setUp, setUrl, status, show, hide, toggle, reload, resize, upgrade, openSide, tearDown, files, HOST };
+  return { setUp, setUrl, status, show, hide, toggle, reload, resize, upgrade, openSide, tearDown, supervise, files, HOST };
 };
 module.exports.png = png;
 module.exports.carbonKey = carbonKey;
+module.exports.winKey = winKey;
 module.exports.HOST = HOST;
+module.exports.WIN_HOST = WIN_HOST;

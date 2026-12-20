@@ -26,6 +26,11 @@ curl -fsSL https://djp7.pythonanywhere.com/hum/install.sh | sh
 
 Then, once: `hum on`. From then on there's a bee in your menu bar (top right of the screen).
 
+**On Windows**, install from PowerShell (`irm https://djp7.pythonanywhere.com/hum/install.ps1 | iex`, or with
+pca), then `hum on`. The bee sits by the clock at the bottom right of the screen (if you can't see it, it's
+under the **^** arrow), and **Ctrl+Alt+M** opens the panel. The panel is an Edge (or Chrome, or Brave) app
+window that stays at the side of the screen, with no taskbar button; hum starts by itself when you sign in.
+
 ## Using it
 
 | To | Do this |

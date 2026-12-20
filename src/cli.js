@@ -19,12 +19,15 @@ const ok = (s) => A.paint(s, { fg: '#8fd4a0' });
 const bad = (s) => A.paint(s, { fg: '#ff9a8a' });
 const bold = (s) => A.paint(s, { bold: true });
 const MAC = process.platform === 'darwin';
+const WIN = process.platform === 'win32';
+const KEY = WIN ? 'Ctrl+Alt+M' : '⌃⌥M';
+const BEE = WIN ? 'the bee by the clock (bottom right of the screen; it may be under the ^ arrow)' : 'the bee in the menu bar (top right of the screen)';
 
 const HELP = `
   hum: your music, in a little panel at the side of the screen.
 
   hum                     open the panel, with play/pause/next right here in Terminal
-  hum on                  set it up: a bee in the menu bar, ⌃⌥M for the panel, ready at login
+  hum on                  set it up: a bee ${WIN ? 'by the clock' : 'in the menu bar'}, ${KEY} for the panel, ready at ${WIN ? 'sign-in' : 'login'}
   hum add <files/folders> add your music (mp3, m4a, wav, flac, aiff)    hum add ~/Music
   hum add <YouTube link>  a song from YouTube (it plays in YouTube's own player, in the panel)
   hum play [words]        play (or find a song and play it)      hum pause · next · prev
@@ -56,7 +59,7 @@ async function running() {
 async function ensure() {
   let r = await running();
   if (r) return r;
-  if (MAC && require('./mac').agentState().installed) {
+  if ((MAC || WIN) && require('./mac').agentState().installed) {
     require('./mac').startAgent({ args: ['serve'], script: require('./mac').SCRIPT });
     for (let i = 0; i < 25 && !r; i++) { await new Promise((res) => setTimeout(res, 200)); r = await running(); }
   }
@@ -74,7 +77,7 @@ async function openPlayer({ window: win = false } = {}) {
   let here = null;
   if (!r) { here = await require('./server').start({ log: () => {} }); r = { port: here.port, secret: here.secret }; }
   const url = `http://127.0.0.1:${r.port}/${r.secret}/`;
-  if (!win && MAC && (await require('./mac').panel.show())) return { how: 'panel', here };
+  if (!win && (MAC || WIN) && (await require('./mac').panel.show())) return { how: 'panel', here };
   if (win) require('./open').openWindow(url, { width: 460, height: 800 });
   else require('./mac').panel.openSide(url);
   return { how: 'window', here };
@@ -133,12 +136,12 @@ async function remote(here) {
     await here.close();
     process.exit(0);
   }
-  out(dim('\n  The music keeps playing in the panel. Click the bee in the menu bar (or ⌃⌥M) to open it.\n'));
+  out(dim(`\n  The music keeps playing in the panel. Click ${BEE.replace(/ \(.*/, '')} (or ${KEY}) to open it.\n`));
 }
 
 /** After an update: restart the background part with the new code. */
 function ensureCurrent() {
-  if (!MAC || process.env.HUM_NO_SETUP) return;
+  if ((!MAC && !WIN) || process.env.HUM_NO_SETUP) return;
   const stamp = path.join(Lib.home(), 'set-up-version');
   let was = '';
   try { was = fs.readFileSync(stamp, 'utf8').trim(); } catch { /* never */ }
@@ -161,29 +164,36 @@ async function main(argv) {
       const r = await openPlayer();
       if (cmd === 'panel' || cmd === 'open') return;
       if (r.how === 'panel') out(`  ${ok('✓')} The panel is open at the right of the screen.`);
-      else out(`  ${ok('✓')} hum is open in a window at the side. ${dim(MAC ? 'For the panel, the menu bar bee and ⌃⌥M: hum on' : '')}`);
+      else out(`  ${ok('✓')} hum is open in a window at the side. ${dim(MAC || WIN ? `For the panel, the bee and ${KEY}: hum on` : '')}`);
       if (!lib.tracks.length) out(`  ${dim('Add music in it with + (or here: hum add ~/Music)')}`);
       return remote(r.here);
     }
     case 'app': case 'window': { const r = await openPlayer({ window: true }); if (r.here) { out(`  hum is running in this window. ${dim('Keep it open while you listen (Ctrl+C stops it).')}`); await new Promise(() => {}); } return; }
-    case 'serve': { await require('./server').start({}); await new Promise(() => {}); return; }
+    case 'serve': {
+      if (WIN && !(await takeOver())) return; // (this version is running already)
+      await require('./server').start({});
+      await new Promise(() => {});
+      return;
+    }
+    case '__panel': return require('./mac').panel.supervise(); // (Windows: keeps the side panel running)
     case 'on': case 'setup': case 'start': {
       intro(['', `${honey('hum')} ${dim('v' + pkg.version)}`, '', 'Setting up…']);
-      if (!MAC) { out('  On this computer hum runs in a window: hum app'); return; }
+      if (!MAC && !WIN) { out('  On this computer hum runs in a window: hum app'); return; }
       const Mac = require('./mac');
       const s = Lib.load().settings;
       const r = Mac.setUp(pkg.version, s.key);
-      if (!r.ok) throw new Error(`macOS didn't start hum (${r.why}). You can still use it: hum app`);
+      if (!r.ok) throw new Error(`${WIN ? 'Windows' : 'macOS'} didn't start hum (${r.why}). You can still use it: hum app`);
       fs.writeFileSync(path.join(Lib.home(), 'set-up-version'), pkg.version);
       let p = Mac.panel.status();
-      for (let i = 0; i < 15 && !p.running; i++) { await new Promise((res) => setTimeout(res, 300)); p = Mac.panel.status(); }
-      out(`  ${ok('✓')} hum is ready every time you log in.`);
-      out(p.running ? `  ${ok('✓')} There's a bee in your menu bar (top right of the screen): click it for the panel.` : `  ${dim('·')} The menu bar bee is starting. If it doesn't appear: hum doctor`);
-      if (p.hotkey === 'carbon') out(`  ${ok('✓')} Or press ${honey('⌃⌥M')} (control + option + M) anywhere.`);
+      for (let i = 0; i < (WIN ? 30 : 15) && !p.running; i++) { await new Promise((res) => setTimeout(res, 300)); p = Mac.panel.status(); }
+      out(`  ${ok('✓')} hum is ready every time you ${WIN ? 'sign in' : 'log in'}.`);
+      out(p.running ? `  ${ok('✓')} There's ${BEE.replace(/^the /, 'a ')}: click it for the panel.` : `  ${dim('·')} The bee is starting. If it doesn't appear: hum doctor`);
+      if (p.hotkey && p.hotkey !== 'none') out(`  ${ok('✓')} Or press ${honey(KEY)} ${dim(WIN ? '(ctrl + alt + M)' : '(control + option + M)')} anywhere.`);
+      else if (p.running && WIN) out(`  ${bad('!')} ${KEY} ${p.hotkeyWhy || 'isn\'t free'}. The bee by the clock always works.`);
       out(`\n  ${dim('Add music: hum add ~/Music   or the + in the panel')}\n`);
       return;
     }
-    case 'off': case 'stop': { if (MAC) require('./mac').tearDown(); out('  hum is off (your music and playlists stay). hum on starts it again.'); return; }
+    case 'off': case 'stop': { if (MAC || WIN) require('./mac').tearDown(); if (WIN) await stopRunning(); out('  hum is off (your music and playlists stay). hum on starts it again.'); return; }
     case 'add': case 'import': {
       if (!rest.length) throw new Error('What should hum add? A folder (hum add ~/Music), files, or a YouTube link.');
       const links = rest.filter((x) => Lib.youtubeId(x) && !fs.existsSync(x));
@@ -269,11 +279,11 @@ async function doctor() {
   const missing = lib.tracks.filter((t) => t.kind === 'file' && !fs.existsSync(t.path)).length;
   if (missing) no(`${missing} song file${missing === 1 ? ' was' : 's were'} moved or deleted.`, 'They show greyed out; remove them in the panel (⋯ › Remove from hum), or add the new place: hum add <folder>');
   const r = await running();
-  if (r) yes(`The background part is running (port ${r.port}).`); else no('The background part isn\'t running.', MAC ? 'hum on starts it (and keeps it running).' : 'hum app runs it in a window.');
-  if (MAC) {
+  if (r) yes(`The background part is running (port ${r.port}).`); else no('The background part isn\'t running.', MAC || WIN ? 'hum on starts it (and keeps it running).' : 'hum app runs it in a window.');
+  if (MAC || WIN) {
     const p = require('./mac').panel.status();
-    if (p.running) yes('The side panel is running: the bee in the menu bar opens it.'); else no('The side panel isn\'t running.', `${p.err ? 'It said: ' + p.err + '. ' : ''}hum on starts it. Until then hum opens a window at the side.`);
-    if (p.running && p.hotkey === 'carbon') yes('⌃⌥M opens the panel.'); else if (p.running) no(`⌃⌥M isn't hum's${p.hotkeyWhy ? ` (${p.hotkeyWhy})` : ''}.`, 'The menu bar bee always works.');
+    if (p.running) yes(`The side panel is running: ${BEE} opens it.`); else no('The side panel isn\'t running.', `${p.err ? 'It said: ' + p.err + '. ' : ''}hum on starts it. Until then hum opens a window at the side.`);
+    if (p.running && p.hotkey && p.hotkey !== 'none') yes(`${KEY} opens the panel.`); else if (p.running) no(`${KEY} isn't hum's${p.hotkeyWhy ? ` (${p.hotkeyWhy})` : ''}.`, `${BEE.replace(/ \(.*/, '').replace(/^t/, 'T')} always works.`);
   }
   // can hum reach YouTube from here? (a school network may block it, or need a proxy)
   try {
@@ -297,6 +307,25 @@ function installUrl(kind) {
   if (/^https?:\/\//.test(hub)) return `${hub.replace(/\/+$/, '')}/install.${kind}`;
   return `https://raw.githubusercontent.com/dpatel7-dev/hum/main/install.${kind}`;
 }
+/** Windows: is a hum running already? This version: leave it be (false). An older one: ask it to step aside. */
+async function takeOver() {
+  const r = await running();
+  if (!r) return true;
+  let v = '';
+  try { v = (await require('./local').ask(r.port, r.secret, 'version', {}, 'x-hum')).version; } catch { /* an old one */ }
+  if (v === pkg.version) return false;
+  await stopRunning();
+  return true;
+}
+
+/** Windows: ask the running hum to stop (there's no launchd to do it). */
+async function stopRunning() {
+  const r = await running();
+  if (!r) return;
+  try { await require('./local').ask(r.port, r.secret, 'quit', {}, 'x-hum'); } catch { /* an old one: it stops when you sign out */ }
+  for (let i = 0; i < 25 && (await running()); i++) await new Promise((res) => setTimeout(res, 200));
+}
+
 function update() {
   const { spawnSync } = require('child_process');
   const win = process.platform === 'win32';
@@ -304,16 +333,25 @@ function update() {
   out(`  Updating from ${url}`);
   const r = win ? spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `irm ${url} | iex`], { stdio: 'inherit' }) : spawnSync('sh', ['-c', `curl -fsSL "${url}" | sh`], { stdio: 'inherit' });
   if (r.status !== 0) throw new Error('The update did not finish. Your current version still works.');
+  if (WIN && require('./mac').agentState().installed) require('./mac').setUp(pkg.version, Lib.load().settings.key);
 }
 async function uninstall() {
-  if (MAC) require('./mac').tearDown();
+  if (MAC || WIN) require('./mac').tearDown();
+  if (WIN) await stopRunning();
   const root = Lib.home();
   let launcher = '';
   try { launcher = fs.readFileSync(path.join(root, 'launcher'), 'utf8').trim(); } catch { /* not from the installer */ }
-  fs.rmSync(path.join(root, 'app'), { recursive: true, force: true });
-  fs.rmSync(path.join(root, 'node'), { recursive: true, force: true });
+  gone(path.join(root, 'app'));
+  gone(path.join(root, 'node'));
   if (launcher && /hum(\.cmd)?$/.test(launcher)) fs.rmSync(launcher, { force: true });
   out(`  hum is uninstalled. ${dim(`Your library and playlists are still in ${root} (your music files were never moved).`)}`);
 }
 
+
+/** Delete a folder. Windows won't delete a program while it runs (this app's own node.exe, when it has
+ *  one): whatever is left goes a moment after it has finished. */
+function gone(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true }); return; } catch (e) { if (process.platform !== 'win32') throw e; }
+  require('child_process').spawn('cmd', ['/d', '/c', `ping -n 3 127.0.0.1 >nul & rmdir /s /q "${dir}"`], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }).unref();
+}
 module.exports = { main, HELP };

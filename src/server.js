@@ -70,7 +70,7 @@ async function start({ port, log = (s) => process.stdout.write(`${new Date().toL
     try {
       server = await Local.serve({
         port: p, secret: sec, web: WEB, header: 'x-hum', referrer: 'strict-origin-when-cross-origin',
-        config: (req, url) => ({ version: pkg.version, mac: process.platform === 'darwin', panel: url.searchParams.get('panel') === '1' }),
+        config: (req, url) => ({ version: pkg.version, mac: process.platform === 'darwin', win: process.platform === 'win32', panel: url.searchParams.get('panel') === '1' }),
         api: (what, body) => api(what, body || {}),
         raw: (req, res, rest, url, send) => {
           let m = /^\/file\/([a-f0-9]{12})$/.exec(rest);
@@ -181,6 +181,8 @@ async function start({ port, log = (s) => process.stdout.write(`${new Date().toL
         return { size };
       }
       case 'report': now = { ...(b.state || {}), at: Date.now() }; return { ok: true };
+      case 'version': return { version: pkg.version };
+      case 'quit': setTimeout(() => process.exit(0), 150); return { ok: true }; // (Windows: a newer hum takes over, or hum off)
       case 'now': return { now: now && Date.now() - now.at < 15000 ? now : null, track: now && now.id ? Lib.view(lib).tracks.find((t) => t.id === now.id) || null : null, players: listeners.size };
       case 'remote': {
         const n = push({ cmd: String(b.cmd || ''), arg: b.arg == null ? null : b.arg });

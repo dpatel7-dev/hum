@@ -11,6 +11,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const MAC = process.platform === 'darwin';
+const WIN = process.platform === 'win32';
 const x = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 function run(cmd, args, { timeout = 15000, input, env } = {}) {
@@ -72,8 +73,40 @@ module.exports = function make({ app, label, home }) {
    * no administrator). args: what to run. at: { Hour, Minute } runs it once a
    * day instead of keeping it going; every: seconds runs it that often.
    */
-  function startAgent({ args = [], l = label, at = null, every = 0, keepAlive = !at && !every, node = process.execPath, script, env = {}, program = null, interactive = false }) {
-    if (!MAC) return { ok: false, why: 'This part is for Macs.' };
+  // ── Windows: the same, with the Run key (at login) or Task Scheduler (every few minutes, or once a
+  // day), for you only, with no administrator. "conhost --headless" runs it without a window popping up.
+  const homeDir = () => (typeof home === 'function' ? home() : home);
+  const taskName = (l) => `dpatel7\\${l}`;
+  const runKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+  const winLine = (argv) => ['conhost.exe', '--headless', ...argv].map((a) => (/[\s"]/.test(a) ? `"${String(a).replace(/"/g, '\\"')}"` : a)).join(' ');
+  function winStart({ argv, l, at, every, keepAlive, spawnNow = true }) {
+    fs.mkdirSync(homeDir(), { recursive: true });
+    if (keepAlive) {
+      const r = run('reg.exe', ['add', runKey, '/v', l, '/t', 'REG_SZ', '/d', winLine(argv), '/f']);
+      if (!r.ok) return { ok: false, why: (r.err || 'Windows said no').split('\n')[0] };
+      if (spawnNow) {
+        try { const { spawn } = require('child_process'); spawn(argv[0], argv.slice(1), { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch { /* it starts at the next login */ }
+      }
+      return { ok: true };
+    }
+    const when = at ? ['/SC', 'DAILY', '/ST', `${String(at.Hour || 0).padStart(2, '0')}:${String(at.Minute || 0).padStart(2, '0')}`]
+      : ['/SC', 'MINUTE', '/MO', String(Math.max(1, Math.round(every / 60)))];
+    const r = run('schtasks.exe', ['/Create', '/F', '/TN', taskName(l), ...when, '/TR', winLine(argv)]);
+    return r.ok ? { ok: true } : { ok: false, why: (r.err || r.out || 'Task Scheduler said no').split('\n')[0] };
+  }
+  function winStop(l) {
+    run('schtasks.exe', ['/Delete', '/F', '/TN', taskName(l)]);
+    run('reg.exe', ['delete', runKey, '/v', l, '/f']);
+  }
+  function winState(l) {
+    const k = run('reg.exe', ['query', runKey, '/v', l]);
+    const t = k.ok ? k : run('schtasks.exe', ['/Query', '/TN', taskName(l)]);
+    return { installed: k.ok || t.ok, running: k.ok || t.ok };
+  }
+
+  function startAgent({ args = [], l = label, at = null, every = 0, keepAlive = !at && !every, node = process.execPath, script, env = {}, program = null, interactive = false, spawnNow = true }) {
+    if (WIN) return winStart({ argv: program || [node, script, ...args], l, at, every, keepAlive, spawnNow });
+    if (!MAC) return { ok: false, why: 'This part is for Macs and Windows.' };
     const file = plistPath(l);
     const log = path.join(typeof home === 'function' ? home() : home, `${l.split('.').pop()}.log`);
     const envXml = Object.entries({ LC_ALL: 'en_US.UTF-8', LANG: 'en_US.UTF-8', ...env }).map(([k, v]) => `<key>${x(k)}</key><string>${x(v)}</string>`).join('');
@@ -105,12 +138,14 @@ module.exports = function make({ app, label, home }) {
     return { ok: true, log };
   }
   function stopAgent(l = label) {
+    if (WIN) return winStop(l);
     if (!MAC) return;
     run('launchctl', ['bootout', `${domain()}/${l}`]);
     const file = plistPath(l);
     if (fs.existsSync(file)) { run('launchctl', ['unload', '-w', file]); fs.rmSync(file, { force: true }); }
   }
   function agentState(l = label) {
+    if (WIN) return winState(l);
     if (!MAC) return { installed: false, running: false };
     const r = run('launchctl', ['print', `${domain()}/${l}`]);
     return { installed: fs.existsSync(plistPath(l)), running: r.ok && /state = running/.test(r.out) };
@@ -121,6 +156,11 @@ module.exports = function make({ app, label, home }) {
     if (MAC) {
       const q = (s) => JSON.stringify(String(s).slice(0, 200));
       return run('osascript', ['-e', `display notification ${q(text)} with title ${q(title)}${subtitle ? ` subtitle ${q(subtitle)}` : ''}`], { timeout: 8000 }).ok;
+    }
+    if (WIN) {
+      const q = (v) => String(v).slice(0, 200).replace(/'/g, "''").replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]);
+      const ps = `[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; $x = New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml('<toast><visual><binding template="ToastGeneric"><text>${q(title)}</text><text>${q(subtitle ? subtitle + ': ' + text : text)}</text></binding></visual></toast>'); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($x))`;
+      return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 15000 }).ok;
     }
     if (process.platform === 'linux') return run('notify-send', [title, text], { timeout: 5000 }).ok;
     return false;
@@ -153,7 +193,7 @@ module.exports = function make({ app, label, home }) {
     return run(cmd[0], cmd[1], { timeout: 8000 }).ok;
   }
 
-  return { MAC, run, jxa, makeApp, removeApp, appsDir, startAgent, stopAgent, agentState, plistPath, notify, dialog, frontmost, activate, open };
+  return { MAC, WIN, run, jxa, makeApp, removeApp, appsDir, startAgent, stopAgent, agentState, plistPath, notify, dialog, frontmost, activate, open };
 };
 module.exports.run = run;
 module.exports.jxa = jxa;

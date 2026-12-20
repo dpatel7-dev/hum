@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+- **The side panel on Windows.** `hum on` starts hum when you sign in and puts a bee by the clock: click it, or press **Ctrl+Alt+M** anywhere, and the panel opens at the right of the screen (or small, in the corner). It's an Edge (or Chrome, or Brave) app window with no taskbar button, and the music keeps playing while it's hidden. A newer hum takes over from an older one by itself after an update.
+- Windows: uninstalling finishes even when hum has its own copy of Node (the last of it goes a moment after).
+
 ## 1.2.1
 - On Windows, opening a link or a file now always works, even when the path has spaces or an `&` in it.
 - On Windows and Linux hum says "this computer" instead of "this Mac".

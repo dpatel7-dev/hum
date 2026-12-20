@@ -133,7 +133,7 @@ exit /b %ERRORLEVEL%
     Write-Host ''
     Write-Host "  Done. $version is installed." -ForegroundColor Green
     Write-Host ''
-    Write-Host '  Play your music:  hum'
+    Write-Host '  Set it up once:  hum on   (a bee by the clock, and Ctrl+Alt+M for the panel)'
     Write-Host '  (Best in Windows Terminal. If "hum" is not found, open a new terminal window first.)'
     Write-Host ''
   } finally {
