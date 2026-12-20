@@ -177,9 +177,11 @@ test('small or full: the sizes, YouTube\'s 200 × 200 rule, and remembering it f
   // after an update, an older panel program is swapped for this one (and only then)
   fs.writeFileSync(P.files().host, '// an older panel program');
   assert.strictEqual(P.upgrade(), true);
-  assert.strictEqual(fs.readFileSync(P.files().host, 'utf8'), P.HOST);
+  const now = process.platform === 'win32' ? require('../src/panel').WIN_HOST : P.HOST; // (each system has its own panel program)
+  assert.strictEqual(fs.readFileSync(P.files().host, 'utf8'), now);
   assert.strictEqual(P.upgrade(), false);
   assert.match(P.HOST, /what === 'size'/);
+  assert.match(require('../src/panel').WIN_HOST, /what == "size"/);
   // the page asks through the server, which remembers it
   const S = require('../src/server');
   const s = await S.start({ port: 0, log: () => {} });

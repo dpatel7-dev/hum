@@ -187,7 +187,10 @@ public class DPPanel : ApplicationContext {
       long at = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
       string json = "{" + Pair("ok", ok ? "true" : "false") + "," + Pair("pid", Process.GetCurrentProcess().Id.ToString()) + "," + Pair("at", at.ToString()) +
         "," + Pair("hotkey", Js(Hotkey)) + "," + Pair("hotkeyWhy", Js(HotkeyWhy)) + "," + Pair("visible", Visible() ? "true" : "false") +
-        (quitting ? "," + Pair("quit", "true") : "") + (Err != "" ? "," + Pair("err", Js(Err)) : "") + "}";
+        (quitting ? "," + Pair("quit", "true") : "") + (Err != "" ? "," + Pair("err", Js(Err)) : "") +
+        "," + Pair("window", Js((win == IntPtr.Zero ? "none" : (Alive() ? "alive" : "gone") + (Alive() && IsWindowVisible(win) ? " shown" : "") + (Alive() && IsIconic(win) ? " minimised" : "")) +
+          (waitingSince != DateTime.MinValue ? " waiting" : "") + " " + Spot().ToString())) +
+        "," + Pair("browser", Js(Browser)) + "}";
       File.WriteAllText(StatusFile + ".tmp", json);
       if (File.Exists(StatusFile)) File.Delete(StatusFile);
       File.Move(StatusFile + ".tmp", StatusFile);
