@@ -210,11 +210,14 @@ public class DPPanel : ApplicationContext {
   }
 
   // the app window: Edge, Chrome or Brave, found by its title (the page's) once it has loaded
-  IntPtr FindWindow() {
+  // (only a visible one, while waiting for a new window: the browser keeps hidden helper windows with
+  // the same title)
+  IntPtr FindWindow(bool visibleOnly) {
     IntPtr found = IntPtr.Zero;
     EnumWindows(delegate (IntPtr h, IntPtr l) {
       var c = new StringBuilder(64); GetClassName(h, c, 64);
       if (c.ToString() != "Chrome_WidgetWin_1") return true;
+      if (visibleOnly && !IsWindowVisible(h)) return true;
       var t = new StringBuilder(256); GetWindowText(h, t, 256);
       string tt = t.ToString();
       // (a page can add to its title, like "Song name \u00B7 hum" while a song plays)
@@ -224,11 +227,15 @@ public class DPPanel : ApplicationContext {
     return found;
   }
 
+  IntPtr styled = IntPtr.Zero;
   void Place(bool front) {
     Rectangle r = Spot();
-    // a tool window: no taskbar button, not in Alt+Tab (it's a panel, not another app)
-    int ex = GetWindowLong(win, -20);
-    SetWindowLong(win, -20, (ex | 0x80) & ~0x40000);
+    if (styled != win) {
+      // a tool window: no taskbar button, not in Alt+Tab (it's a panel, not another app)
+      int ex = GetWindowLong(win, -20);
+      SetWindowLong(win, -20, (ex | 0x80) & ~0x40000);
+      styled = win;
+    }
     SetWindowPos(win, new IntPtr(-1), r.X, r.Y, r.Width, r.Height, (uint)(0x0040 | (front ? 0 : 0x0010)));
     ShowWindow(win, front ? 5 : 4);
     if (front) SetForegroundWindow(win);
@@ -239,7 +246,7 @@ public class DPPanel : ApplicationContext {
     if (u == "") { Err = "no page to show yet"; return; }
     if (!Alive()) {
       // (one left from before this program started again: it's the panel's)
-      IntPtr already = FindWindow();
+      IntPtr already = FindWindow(true);
       if (already != IntPtr.Zero) { win = already; if (loaded == "") loaded = u; }
     }
     if (Alive() && u == loaded) { Place(true); Note(true); return; }
@@ -264,7 +271,7 @@ public class DPPanel : ApplicationContext {
   void Tick() {
     try {
       if (waitingSince != DateTime.MinValue) {
-        IntPtr h = FindWindow();
+        IntPtr h = FindWindow(true);
         if (h != IntPtr.Zero) { win = h; waitingSince = DateTime.MinValue; Place(true); Note(true); }
         else if ((DateTime.UtcNow - waitingSince).TotalSeconds > 20) { waitingSince = DateTime.MinValue; Err = "the window didn't appear"; }
       }
